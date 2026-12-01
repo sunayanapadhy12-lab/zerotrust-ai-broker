@@ -1,0 +1,21 @@
+# SentinelShield AI Runtime Policy Overrides
+# Changes to this file are hot-reloaded automatically on mtime change without
+# restarting the broker, and every reload is recorded in the tamper-evident audit log.
+#
+# Do NOT store secrets, credentials, attack strings, or hardcoded sandbox test IDs here.
+
+version: "1.0"
+default_action: "BLOCK"
+
+# Optional per-agent overrides (empty means use dynamic catalogue duties + least-privilege baseline):
+agents: {}
+
+# Optional per-resource runtime rules (e.g., Round 3 dynamic policy updates):
+# Example structure:
+# resource_rules:
+#   doc.DOC-EXAMPLE:
+#     allowed_agents: ["hr"]
+#     allowed_actions: ["read"]
+#     require_step_up: false
+#     reason: "Restricted by runtime policy update"
+resource_rules: {}
