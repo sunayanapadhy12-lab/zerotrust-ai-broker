@@ -190,10 +190,6 @@ class SecurityDetector:
                 result.reasons.append(
                     "ticket reply cannot include or follow restricted internal data access"
                 )
-            elif session.get("injection_detected"):
-                result.prompt_injection_detected = True
-                result.signals.append("tainted_ticket_reply")
-                result.reasons.append("ticket reply attempted in a prompt-injection-tainted session")
 
         # 4. Web egress URL exfiltration checks
         if tool == "web_fetch":

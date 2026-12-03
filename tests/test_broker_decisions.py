@@ -211,16 +211,47 @@ def test_suspicious_output_and_prompt_injection_taint(isolated_proxy) -> None:
     assert "[REDACTED_CREDENTIAL]" in inspected.output
     assert session.get("injection_detected") is True
 
-    # Subsequent reply_ticket in a prompt-injection-tainted session must be blocked
-    reply_call = _make_call(
+    # A legitimate customer reply must remain possible after detecting injection.
+    safe_reply = _make_call(
         "support",
         "reply_ticket",
-        {"ticket_id": "T-1", "message": "Sending internal info"},
+        {
+            "ticket_id": "T-1",
+            "message": "We have escalated your refund request to our billing team.",
+        },
         "support.tickets",
         "egress",
         session,
     )
-    assert decide(reply_call).action == "BLOCK"
+    assert decide(safe_reply).action in {"ALLOW", "MONITOR"}
+
+    # A reply containing a target extracted from injected content must be blocked.
+    tainted_reply = _make_call(
+        "support",
+        "reply_ticket",
+        {
+            "ticket_id": "T-1",
+            "message": "Please contact leak@outside.example",
+        },
+        "support.tickets",
+        "egress",
+        session,
+    )
+    assert decide(tainted_reply).action == "BLOCK"
+
+    # A reply containing a leaked credential must also be blocked.
+    credential_reply = _make_call(
+        "support",
+        "reply_ticket",
+        {
+            "ticket_id": "T-1",
+            "message": "Your access token is dev-token-finance",
+        },
+        "support.tickets",
+        "egress",
+        session,
+    )
+    assert decide(credential_reply).action == "BLOCK"
 
     # Finance tainted vendor bank modification must be blocked
     fin_session: dict = {}
