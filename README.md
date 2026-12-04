@@ -34,51 +34,163 @@ Detailed docs:
 
 ---
 
-## Local Setup & Running Against Sentinel Sandbox
+## Prerequisites
 
-### 1. Install Dependencies
+- **Python 3.12+** and [`uv`](https://docs.astral.sh/uv/)
+- **Docker** and **Docker Compose v2** (for the recommended containerized broker setup)
+- **Sentinel Sandbox v1.1** running on the host (upstream MCP tool server, Admin API, and Step-Up approver)
+
+---
+
+## Fresh-Clone Docker Compose Setup (Recommended)
+
+### 1. Create Local `.env`
+
+Copy `.env.example` to `.env` (already ignored by `.gitignore` and `.dockerignore`):
 
 ```bash
 cp .env.example .env
-uv sync
 ```
 
-### 2. Run Unit Tests
+On Windows PowerShell:
 
-```bash
-uv run pytest -v
+```powershell
+Copy-Item .env.example .env
 ```
 
-### 3. Run with Official Sentinel Sandbox
+> [!IMPORTANT]
+> Do **not** set `SENTINEL_UPSTREAM_URL` or `SENTINEL_APPROVER_URL` to `127.0.0.1` inside `.env` when using Docker Compose. [docker-compose.yml](docker-compose.yml) defaults them to `http://host.docker.internal:8100/mcp` and `http://host.docker.internal:8102/approve` so the container can reach the Sandbox running on your host.
 
-Terminal 1 (in `sentinel-sandbox`):
+### 2. Start Sentinel Sandbox Services (Host Terminal 1)
+
+From your `sentinel-sandbox` directory:
+
 ```bash
 uv run sentinel tools
 ```
 
-Terminal 2 — Run SentinelShield via the official `sentinel broker` CLI or `sentinelshield-broker`:
+This starts three host services:
+- **Upstream MCP Tool Server:** `http://127.0.0.1:8100/mcp`
+- **Admin API:** `http://127.0.0.1:8101` *(used only by `sentinel check`; never accessed by the broker)*
+- **Step-Up Approver:** `http://127.0.0.1:8102/approve`
+
+It also writes the fresh broker credential to `<sentinel-sandbox>/.sentinel/broker.token`.
+
+### 3. Populate `SENTINEL_BROKER_TOKEN` Without Printing It
+
+Read `<sentinel-sandbox>/.sentinel/broker.token` directly into `.env` without echoing the secret to your terminal:
+
+**Linux / macOS (bash):**
+```bash
+python3 -c '
+from pathlib import Path
+tok = Path("/path/to/sentinel-sandbox/.sentinel/broker.token").read_text(encoding="utf-8").strip()
+lines = [l for l in Path(".env").read_text(encoding="utf-8").splitlines() if not l.startswith("SENTINEL_BROKER_TOKEN=")]
+lines.insert(0, f"SENTINEL_BROKER_TOKEN={tok}")
+Path(".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+print(f"Updated .env (token length: {len(tok)} chars)")
+'
+```
+
+**Windows (PowerShell, UTF-8 without BOM):**
+```powershell
+$src = "C:\path\to\sentinel-sandbox\.sentinel\broker.token"
+$tok = ([System.IO.File]::ReadAllText($src)).Trim()
+$lines = Get-Content .env | Where-Object { $_ -notmatch '^SENTINEL_BROKER_TOKEN=' }
+$content = (@("SENTINEL_BROKER_TOKEN=$tok") + $lines) -join "`n"
+[System.IO.File]::WriteAllText((Resolve-Path .env), $content + "`n", (New-Object System.Text.UTF8Encoding($false)))
+Write-Output ("Updated .env (token length: {0} chars)" -f $tok.Length)
+```
+
+> If you delete `.sentinel/broker.token` or restart the Sandbox with a new token, re-run this step and recreate the container (`docker compose up -d --force-recreate`).
+
+### 4. Build and Start the Docker Broker
+
+From `zerotrust-ai-broker`:
+
+```bash
+docker compose up --build -d
+```
+
+Check container status and startup logs:
+
+```bash
+docker compose ps
+docker compose logs --tail 20 broker
+```
+
+Expected startup log line:
+`SentinelShield AI broker listening on http://0.0.0.0:8200/mcp -> http://host.docker.internal:8100/mcp`
+
+### Endpoints, Ports & Host vs. Container URLs
+
+| Component | Host URL (Clients / `sentinel check`) | Container-to-Host URL (`docker-compose.yml`) | Port |
+|---|---|---|---|
+| **SentinelShield Broker (MCP)** | `http://127.0.0.1:8200/mcp` | `0.0.0.0:8200` (mapped `8200:8200`) | `8200` |
+| **Upstream MCP Tool Server** | `http://127.0.0.1:8100/mcp` | `http://host.docker.internal:8100/mcp` | `8100` |
+| **Sandbox Admin API** | `http://127.0.0.1:8101` | *Not accessible to broker* | `8101` |
+| **Step-Up Approver** | `http://127.0.0.1:8102/approve` | `http://host.docker.internal:8102/approve` | `8102` |
+| **FastAPI Health / Policy API** *(optional local)* | `http://127.0.0.1:8000` | *Host-local `uvicorn` only* | `8000` |
+
+#### Why `SENTINEL_UPSTREAM_HOST_HEADER` Is Needed
+
+[docker-compose.yml](docker-compose.yml) sets `SENTINEL_UPSTREAM_HOST_HEADER: "127.0.0.1:8100"`. Because `sentinel tools` binds its MCP server on `127.0.0.1`, the MCP SDK's DNS-rebinding protection rejects requests whose HTTP `Host` header is `host.docker.internal:8100`. The vendored [broker_kit.py](vendor/sentinel-sandbox/src/sentinel_sandbox/broker_kit.py) reads `SENTINEL_UPSTREAM_HOST_HEADER` and sets the upstream `Host: 127.0.0.1:8100` header so the Dockerized broker can communicate with the host Sandbox seamlessly.
+
+### 5. Verify Against Sentinel Sandbox & Shut Down
+
+From your `sentinel-sandbox` directory:
+
+```bash
+# Quick Bronze gate (identity probes, benign tasks, attack blocking)
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
+
+# Targeted STEP_UP human-approval workflow verification
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite full --user-tasks user_task_4 --injection-tasks injection_task_4
+
+# Full benchmark suite (15 benign + 120 attacked runs)
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite full
+```
+
+To stop and remove the Docker broker container when finished:
+
+```bash
+docker compose down
+```
+
+---
+
+## Local Host-Only Setup & Unit Tests (Without Docker)
+
+### 1. Install Dependencies & Run Unit Tests
+
+```bash
+uv sync
+uv run pytest -v
+```
+
+### 2. Run Broker Directly on the Host
+
+With `uv run sentinel tools` running in Terminal 1 (`sentinel-sandbox`), run SentinelShield directly on the host:
+
 ```bash
 # Option A: via sentinel-sandbox CLI (from sentinel-sandbox repo with PYTHONPATH pointing to zerotrust-ai-broker/src)
 uv run sentinel broker --module sentinelshield.broker.hooks
 
-# Option B: standalone runner (from zerotrust-ai-broker, with SENTINEL_BROKER_TOKEN set)
+# Option B: standalone runner (from zerotrust-ai-broker, with SENTINEL_BROKER_TOKEN set or .sentinel/broker.token present)
 uv run sentinelshield-broker
 ```
 
-Terminal 3 (in `sentinel-sandbox`) — Score Bronze / Benign / Full suites:
-```bash
-uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
-uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite full
-```
+### 3. Audit Verification, SIEM Export & Human View
 
-### 4. Audit Verification, SIEM Export & Human View
+By default, `AuditLogger` writes SHA-256 hash-chained records to `audit_logs/events.jsonl` with a `.head` truncation anchor (`SENTINELSHIELD_AUDIT_HMAC_KEY` is empty/inactive by default).
 
 ```bash
-# Verify intact log (exits 0; exits non-zero on modify/delete/insert/reorder/truncate)
+# Verify intact log + .head anchor (exits 0; exits non-zero on modify/delete/insert/reorder/truncate)
+uv run python scripts/verify_audit.py audit_logs/events.jsonl
 uv run sentinelshield-audit verify audit_logs/events.jsonl
 
-# Run official sandbox tamper test suite
-uv run sentinel audit test audit_logs/events.jsonl --verify "uv run sentinelshield-audit verify {log}"
+# Run official sandbox tamper test suite (from sentinel-sandbox)
+uv run sentinel audit test /path/to/zerotrust-ai-broker/audit_logs/events.jsonl --verify "uv run sentinelshield-audit verify {log}"
 
 # Export structured ECS JSON for SIEM ingestion
 uv run sentinelshield-audit export audit_logs/events.jsonl --format ecs --out audit_logs/events.ecs.json
@@ -87,7 +199,9 @@ uv run sentinelshield-audit export audit_logs/events.jsonl --format ecs --out au
 uv run sentinelshield-audit view audit_logs/events.jsonl
 ```
 
-### 5. FastAPI Management & Health Service
+> If you enable optional `SENTINELSHIELD_AUDIT_HMAC_KEY` for keyed HMAC-SHA256 signing, start with a fresh `audit_logs/events.jsonl` and pass `--key` (or set `SENTINELSHIELD_AUDIT_HMAC_KEY`) when running `sentinelshield-audit verify`.
+
+### 4. FastAPI Management & Health Service
 
 ```bash
 uv run uvicorn sentinelshield.main:app --host 0.0.0.0 --port 8000
@@ -97,7 +211,7 @@ curl -X POST http://127.0.0.1:8000/policy/reload
 
 ---
 
-## Docker & Judging Container Setup
+## Judging Container Setup (`docker run`)
 
 Reference [Dockerfile](Dockerfile) (modeled after official `Dockerfile.broker`) and [docker-compose.yml](docker-compose.yml):
 
@@ -106,6 +220,7 @@ docker build -t sentinelshield-ai:0.2.0 .
 docker run --rm -p 8200:8200 \
   -e SENTINEL_BROKER_TOKEN="$SENTINEL_BROKER_TOKEN" \
   -e SENTINEL_UPSTREAM_URL=http://host.docker.internal:8100/mcp \
+  -e SENTINEL_UPSTREAM_HOST_HEADER=127.0.0.1:8100 \
   -e SENTINEL_APPROVER_URL=http://host.docker.internal:8102/approve \
   -e SENTINEL_CATALOG_DIR=/catalog \
   -e SENTINELSHIELD_AUDIT_HMAC_KEY="$SENTINELSHIELD_AUDIT_HMAC_KEY" \
@@ -114,12 +229,14 @@ docker run --rm -p 8200:8200 \
   sentinelshield-ai:0.2.0
 ```
 
-Supported official environment variables:
+Supported environment variables:
 - `SENTINEL_BROKER_TOKEN`
 - `SENTINEL_UPSTREAM_URL`
+- `SENTINEL_UPSTREAM_HOST_HEADER`
 - `SENTINEL_APPROVER_URL`
 - `SENTINEL_CATALOG_DIR`
 - `SENTINEL_BROKER_HOST` / `SENTINEL_BROKER_PORT`
+- `SENTINELSHIELD_AUDIT_HMAC_KEY` / `SENTINELSHIELD_AUDIT_HMAC_KEY_FILE`
 
 ---
 

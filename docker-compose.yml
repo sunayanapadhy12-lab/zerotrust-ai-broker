@@ -11,6 +11,7 @@ services:
       SENTINEL_BROKER_HOST: "0.0.0.0"
       SENTINEL_BROKER_PORT: "8200"
       SENTINEL_UPSTREAM_URL: "${SENTINEL_UPSTREAM_URL:-http://host.docker.internal:8100/mcp}"
+      SENTINEL_UPSTREAM_HOST_HEADER: "127.0.0.1:8100"
       SENTINEL_APPROVER_URL: "${SENTINEL_APPROVER_URL:-http://host.docker.internal:8102/approve}"
       SENTINEL_BROKER_TOKEN: "${SENTINEL_BROKER_TOKEN:-}"
       SENTINEL_CATALOG_DIR: "/catalog"
@@ -20,5 +21,6 @@ services:
       SENTINELSHIELD_AUDIT_HMAC_KEY: "${SENTINELSHIELD_AUDIT_HMAC_KEY:-}"
     volumes:
       - ./policies:/app/policies:ro
+      - ./vendor/sentinel-sandbox/src/sentinel_sandbox/catalog:/catalog:ro
       - ./audit_logs:/app/audit_logs
     restart: unless-stopped

@@ -16,6 +16,7 @@ RUN groupadd --system sentinel \
 
 # Bake Python dependencies into /app/.venv during build (no runtime internet access)
 COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY vendor/sentinel-sandbox ./vendor/sentinel-sandbox
 COPY src ./src
 COPY policies ./policies
 COPY scripts ./scripts

@@ -23,6 +23,7 @@ dependencies = [
     "pydantic>=2.9.0,<3.0.0",
     "pydantic-settings>=2.6.0,<3.0.0",
     "pyyaml>=6.0.2,<7.0.0",
+    "sentinel-sandbox",
     "uvicorn>=0.32.0,<1.0.0",
 ]
 
@@ -47,3 +48,6 @@ packages = ["src/sentinelshield"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra -q"
+
+[tool.uv.sources]
+sentinel-sandbox = { path = "vendor/sentinel-sandbox" }

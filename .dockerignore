@@ -11,9 +11,12 @@ __pycache__
 .mypy_cache
 
 # Secrets & local overrides
+.sentinel/
 .env
 .env.*
 !.env.example
+*.secret
+*.token
 
 # Runtime outputs & docs
 audit_logs

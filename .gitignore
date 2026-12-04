@@ -58,6 +58,9 @@ Thumbs.db
 # Additional environment protection
 .env.*
 !.env.example
+.sentinel/
+*.secret
+*.token
 
 # Python tooling
 .pyright/
