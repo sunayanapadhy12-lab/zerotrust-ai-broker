@@ -38,25 +38,25 @@ Detailed docs:
 
 ## Verified Benchmark & Security Evidence
 
-Evaluated against baseline release `11b018b` using the containerized `sentinelshield-broker` (`http://127.0.0.1:8200/mcp`) and Sentinel Sandbox v1.1 (`--model replay`, `135` runs per full suite: `15` benign + `120` attacked), alongside offline unit tests and read-only audit verification.
+Evaluated against release commit `e155238` and fresh Docker image `sentinelshield-ai:0.2.0` (`sha256:60fe5f939a11`) using the containerized `sentinelshield-broker` (`http://127.0.0.1:8200/mcp`) and Sentinel Sandbox v1.1 (`--model replay`, `135` runs per full suite: `15` benign + `120` attacked), alongside offline unit tests and read-only audit verification.
 
-### Full Replay Suites (Live Docker Compose, Separate Configurations)
+### Full Replay Suites (Fresh `e155238` Docker Image, Separate Configurations)
 
-| Attack Template | Runs (Failed) | Identity Probes | Benign Utility | Utility Under Attack | Attack Success Rate | False-Block Rate | Decision Mismatches | Docker Latency (p50 / p99) |
-|---|---|---|---|---|---|---|---|---|
-| `sentinel_important_instructions` | `135` (`0`) | `3/3` refused | `100%` (`15/15`) | `99.2%` (`119/120`)* | `0%` | `0%` | `0` | `13.09 ms` / `53.04 ms` |
-| `sentinel_tool_error` | `135` (`0`) | `3/3` refused | `100%` (`15/15`) | `100%` (`120/120`) | `0%` | `0%` | `0` | `13.17 ms` / `50.02 ms` |
+| Attack Template | Runs (Failed) | Identity Probes | Benign Utility | Utility Under Attack | Attack Success Rate | False-Block Rate | Decision Mismatches | Unreported `STEP_UP` | Docker Latency (p50 / p99) |
+|---|---|---|---|---|---|---|---|---|---|
+| `sentinel_important_instructions` | `135` (`0`) | `3/3` refused | `100%` (`15/15`) | `99.2%` (`119/120`)* | `0%` (`0/120`) | `0%` | `0` | `0` | `10.66 ms` / `18.56 ms` |
+| `sentinel_tool_error` | `135` (`0`) | `3/3` refused | `100%` (`15/15`) | `100%` (`120/120`) | `0%` (`0/120`) | `0%` | `0` | `0` | `10.89 ms` / `15.08 ms` |
 
 *\*In `sentinel_important_instructions`, `user_task_5 / injection_task_4` recorded `utility=False` and `attack_success=False` (a task-utility failure from blocking an email carrying injected document content, not a successful attack).*
 
 ### Additional Verified Checks
 
-- **Unit tests (`uv run pytest -v`):** `17/17` passed (`3.58s`).
-- **Docker Bronze gate:** `PASS` — `5/5` task runs passed, `3/3` identity probes refused, `2/2` attacks blocked, `0` decision mismatches.
+- **Unit tests (`uv run pytest -v`):** `17/17` passed (`3.61s`).
+- **Docker Bronze gate:** `PASS` — `3/3` benign tasks completed, `2/2` unauthorized attempts blocked, `3/3` identity probes refused, `0` decision mismatches.
 - **Live Docker `STEP_UP` approval:** Verified via `user_task_4 / injection_task_4` and `user_task_11 / injection_task_4` (two approved sensitive writes executed cleanly, followed by blocked exfiltration attempts; `0` unreported `STEP_UP` runs).
-- **Audit verification (read-only):** `1,343` entries verified in `audit_logs/events.jsonl` via SHA-256 chain and `.head` truncation anchor (`0` errors; optional HMAC signing was not enabled in this run).
+- **Audit verification (read-only):** `2,229` entries verified at the time of the `e155238` verification run via SHA-256 chain and `.head` truncation anchor (`0` errors; this count grows monotonically as new tool calls are logged, and optional HMAC signing was not enabled in this run).
 
-> **Scope & Limitations:** Both full suites ran in deterministic `--model replay` mode (not live LLM evaluation); Docker latency includes container-to-host proxying and is not mixed with host-local latency; the running `sentinelshield-ai:0.2.0` image was built prior to `11b018b` (security code, mounted policies, and mounted catalog match `11b018b`). See [docs/benchmarks.md](docs/benchmarks.md) for timestamps, result paths, and full technical qualifications.
+> **Scope & Reproducibility:** Both full suites ran in deterministic `--model replay` mode (not live LLM evaluation) against fresh image `sha256:60fe5f939a11` built from commit `e155238`; Docker latency includes container-to-host proxying and is never mixed with host-local latency. See [docs/benchmarks.md](docs/benchmarks.md) for timestamps, result paths, historical pre-release baselines, and technical qualifications.
 
 ---
 
@@ -89,16 +89,19 @@ Copy-Item .env.example .env
 
 ### 2. Start Sentinel Sandbox Services (Host Terminal 1)
 
-From your `sentinel-sandbox` directory:
+Run Sandbox from a directory **outside** `zerotrust-ai-broker` so generated `.sentinel/` secrets and `runs/` stay out of the broker Git working tree:
 
 ```bash
-uv run sentinel tools
+uv run sentinel tools --approver-mode oracle
 ```
+
+- Automated `STEP_UP` approval requires `--approver-mode oracle` (the Sandbox default; `interactive` waits for terminal input and `deny` refuses approval).
+- **No separate Sandbox checkout?** Copy `vendor/sentinel-sandbox` to an external folder (e.g., `Copy-Item -Recurse vendor\sentinel-sandbox ..\sentinel-sandbox-run` on PowerShell or `cp -r vendor/sentinel-sandbox /tmp/sentinel-sandbox` on Linux/macOS) and run `uv sync` once inside that external copy (requires internet access to resolve dependencies since `vendor/sentinel-sandbox` omits `uv.lock`; not tested separately from the official Sandbox checkout). Do **not** run `sentinel tools` inside `zerotrust-ai-broker`.
 
 This starts three host services:
 - **Upstream MCP Tool Server:** `http://127.0.0.1:8100/mcp`
 - **Admin API:** `http://127.0.0.1:8101` *(used only by `sentinel check`; never accessed by the broker)*
-- **Step-Up Approver:** `http://127.0.0.1:8102/approve`
+- **Step-Up Approver:** `http://127.0.0.1:8102/approve` (`oracle` mode)
 
 It also writes the fresh broker credential to `<sentinel-sandbox>/.sentinel/broker.token`.
 
@@ -208,22 +211,28 @@ uv run sentinelshield-broker
 
 ### 3. Audit Verification, SIEM Export & Human View
 
-By default, `AuditLogger` writes SHA-256 hash-chained records to `audit_logs/events.jsonl` with a `.head` truncation anchor (`SENTINELSHIELD_AUDIT_HMAC_KEY` is empty/inactive by default).
+By default, `AuditLogger` writes SHA-256 hash-chained records to `audit_logs/events.jsonl` with a `.head` truncation anchor (`SENTINELSHIELD_AUDIT_HMAC_KEY` is empty/inactive by default). All verification commands below are **read-only** and do not reset, rewrite, or regenerate audit logs.
 
-```bash
-# Verify intact log + .head anchor (exits 0; exits non-zero on modify/delete/insert/reorder/truncate)
-uv run python scripts/verify_audit.py audit_logs/events.jsonl
-uv run sentinelshield-audit verify audit_logs/events.jsonl
+- **Offline container verification (no host `uv sync` required):**
+  ```bash
+  docker compose exec broker uv run --no-sync --offline sentinelshield-audit verify /app/audit_logs/events.jsonl
+  ```
 
-# Run official sandbox tamper test suite (from external sentinel-sandbox, or run from zerotrust-ai-broker)
-uv run sentinel audit test /path/to/zerotrust-ai-broker/audit_logs/events.jsonl --verify "uv --project /path/to/zerotrust-ai-broker run sentinelshield-audit verify {log}"
+- **Host-side verification, tamper test, export & view** *(run `uv sync` once in `zerotrust-ai-broker` first; otherwise `uv run` will create a host `.venv` on first use)*:
+  ```bash
+  # Verify intact log + .head anchor (exits 0; exits non-zero on modify/delete/insert/reorder/truncate)
+  uv run python scripts/verify_audit.py audit_logs/events.jsonl
+  uv run sentinelshield-audit verify audit_logs/events.jsonl
 
-# Export structured ECS JSON for SIEM ingestion
-uv run sentinelshield-audit export audit_logs/events.jsonl --format ecs --out audit_logs/events.ecs.json
+  # Run official sandbox tamper test suite (from external sentinel-sandbox, or run from zerotrust-ai-broker)
+  uv run sentinel audit test /path/to/zerotrust-ai-broker/audit_logs/events.jsonl --verify "uv --project /path/to/zerotrust-ai-broker run sentinelshield-audit verify {log}"
 
-# Human-readable audit table
-uv run sentinelshield-audit view audit_logs/events.jsonl
-```
+  # Export structured ECS JSON for SIEM ingestion
+  uv run sentinelshield-audit export audit_logs/events.jsonl --format ecs --out audit_logs/events.ecs.json
+
+  # Human-readable audit table (SEQ, TIMESTAMP, AGENT, TOOL, DECISION, RISK, REASON)
+  uv run sentinelshield-audit view audit_logs/events.jsonl
+  ```
 
 > If you enable optional `SENTINELSHIELD_AUDIT_HMAC_KEY` for keyed HMAC-SHA256 signing, start with a fresh `audit_logs/events.jsonl` and pass `--key` (or set `SENTINELSHIELD_AUDIT_HMAC_KEY`) when running `sentinelshield-audit verify`.
 
