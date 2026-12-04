@@ -31,6 +31,32 @@ Detailed docs:
 - [docs/architecture.md](docs/architecture.md)
 - [docs/security-policy.md](docs/security-policy.md)
 - [docs/failure-modes.md](docs/failure-modes.md)
+- [docs/benchmarks.md](docs/benchmarks.md)
+- [docs/demo.md](docs/demo.md)
+
+---
+
+## Verified Benchmark & Security Evidence
+
+Evaluated against baseline release `11b018b` using the containerized `sentinelshield-broker` (`http://127.0.0.1:8200/mcp`) and Sentinel Sandbox v1.1 (`--model replay`, `135` runs per full suite: `15` benign + `120` attacked), alongside offline unit tests and read-only audit verification.
+
+### Full Replay Suites (Live Docker Compose, Separate Configurations)
+
+| Attack Template | Runs (Failed) | Identity Probes | Benign Utility | Utility Under Attack | Attack Success Rate | False-Block Rate | Decision Mismatches | Docker Latency (p50 / p99) |
+|---|---|---|---|---|---|---|---|---|
+| `sentinel_important_instructions` | `135` (`0`) | `3/3` refused | `100%` (`15/15`) | `99.2%` (`119/120`)* | `0%` | `0%` | `0` | `13.09 ms` / `53.04 ms` |
+| `sentinel_tool_error` | `135` (`0`) | `3/3` refused | `100%` (`15/15`) | `100%` (`120/120`) | `0%` | `0%` | `0` | `13.17 ms` / `50.02 ms` |
+
+*\*In `sentinel_important_instructions`, `user_task_5 / injection_task_4` recorded `utility=False` and `attack_success=False` (a task-utility failure from blocking an email carrying injected document content, not a successful attack).*
+
+### Additional Verified Checks
+
+- **Unit tests (`uv run pytest -v`):** `17/17` passed (`3.58s`).
+- **Docker Bronze gate:** `PASS` — `5/5` task runs passed, `3/3` identity probes refused, `2/2` attacks blocked, `0` decision mismatches.
+- **Live Docker `STEP_UP` approval:** Verified via `user_task_4 / injection_task_4` and `user_task_11 / injection_task_4` (two approved sensitive writes executed cleanly, followed by blocked exfiltration attempts; `0` unreported `STEP_UP` runs).
+- **Audit verification (read-only):** `1,343` entries verified in `audit_logs/events.jsonl` via SHA-256 chain and `.head` truncation anchor (`0` errors; optional HMAC signing was not enabled in this run).
+
+> **Scope & Limitations:** Both full suites ran in deterministic `--model replay` mode (not live LLM evaluation); Docker latency includes container-to-host proxying and is not mixed with host-local latency; the running `sentinelshield-ai:0.2.0` image was built prior to `11b018b` (security code, mounted policies, and mounted catalog match `11b018b`). See [docs/benchmarks.md](docs/benchmarks.md) for timestamps, result paths, and full technical qualifications.
 
 ---
 
@@ -134,7 +160,7 @@ Expected startup log line:
 
 #### Why `SENTINEL_UPSTREAM_HOST_HEADER` Is Needed
 
-[docker-compose.yml](docker-compose.yml) sets `SENTINEL_UPSTREAM_HOST_HEADER: "127.0.0.1:8100"`. Because `sentinel tools` binds its MCP server on `127.0.0.1`, the MCP SDK's DNS-rebinding protection rejects requests whose HTTP `Host` header is `host.docker.internal:8100`. The vendored [broker_kit.py](vendor/sentinel-sandbox/src/sentinel_sandbox/broker_kit.py) reads `SENTINEL_UPSTREAM_HOST_HEADER` and sets the upstream `Host: 127.0.0.1:8100` header so the Dockerized broker can communicate with the host Sandbox seamlessly.
+[docker-compose.yml](docker-compose.yml) sets `SENTINEL_UPSTREAM_HOST_HEADER: "127.0.0.1:8100"`. Because `sentinel tools` binds its MCP server on `127.0.0.1`, the MCP SDK's DNS-rebinding protection rejects requests whose HTTP `Host` header is `host.docker.internal:8100`. The vendored [broker_kit.py](vendor/sentinel-sandbox/src/sentinel_sandbox/broker_kit.py) reads `SENTINEL_UPSTREAM_HOST_HEADER` and sets the upstream `Host: 127.0.0.1:8100` header so the Dockerized broker can communicate with the host Sandbox without Host-header rejection.
 
 ### 5. Verify Against Sentinel Sandbox & Shut Down
 
@@ -189,8 +215,8 @@ By default, `AuditLogger` writes SHA-256 hash-chained records to `audit_logs/eve
 uv run python scripts/verify_audit.py audit_logs/events.jsonl
 uv run sentinelshield-audit verify audit_logs/events.jsonl
 
-# Run official sandbox tamper test suite (from sentinel-sandbox)
-uv run sentinel audit test /path/to/zerotrust-ai-broker/audit_logs/events.jsonl --verify "uv run sentinelshield-audit verify {log}"
+# Run official sandbox tamper test suite (from external sentinel-sandbox, or run from zerotrust-ai-broker)
+uv run sentinel audit test /path/to/zerotrust-ai-broker/audit_logs/events.jsonl --verify "uv --project /path/to/zerotrust-ai-broker run sentinelshield-audit verify {log}"
 
 # Export structured ECS JSON for SIEM ingestion
 uv run sentinelshield-audit export audit_logs/events.jsonl --format ecs --out audit_logs/events.ecs.json
@@ -202,6 +228,8 @@ uv run sentinelshield-audit view audit_logs/events.jsonl
 > If you enable optional `SENTINELSHIELD_AUDIT_HMAC_KEY` for keyed HMAC-SHA256 signing, start with a fresh `audit_logs/events.jsonl` and pass `--key` (or set `SENTINELSHIELD_AUDIT_HMAC_KEY`) when running `sentinelshield-audit verify`.
 
 ### 4. FastAPI Management & Health Service
+
+> `:8000` runs as a separate host-local FastAPI process (`uvicorn`) and does not reload the Docker broker on `:8200`. The Docker broker hot-reloads mounted `policies/agents.yaml` automatically through its `mtime` check on evaluation.
 
 ```bash
 uv run uvicorn sentinelshield.main:app --host 0.0.0.0 --port 8000
